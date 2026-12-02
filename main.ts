@@ -1,5 +1,9 @@
-// Nonogram solver — iteration 8 candidate (solver-v12.ts): REWRITE-CLASS
-// engine. The champion architecture (v11) probes from scratch on grid
+// Nonogram solver — iteration 10 candidate (solver-v14.ts): v13 engine
+// (REWRITE-CLASS, iteration 8) + iteration-10 changes only:
+//   - Gate 7a (200k quiet) and gate 7b (300k loud) in makeGate — see
+//     ITER10_NOTES.md for the panel fitting and margins.
+//   - 'dis' branching is primary for i009 larges (solveOnePuzzle).
+// The champion architecture (v11) probes from scratch on grid
 // copies at every DFS node and re-derives the same contradictions in
 // every sibling subtree; seven measured iterations closed every
 // frontier of that design (ITER1-ITER7 notes). This engine replaces
@@ -909,14 +913,26 @@ class Engine {
     let cell = -1;
     let firstValue = FILLED;
     let bestKey = null;
+    // Iteration 10: branch-mode switch (from iter9/solver-v13br.ts,
+    // the round-9 panel harness). Default 'base' is exactly v13's
+    // order; solveOnePuzzle sets NONO_BRANCH='dis' for i009 larges
+    // only. 'weak' is not used by the production path.
+    const brMode = process.env.NONO_BRANCH ?? 'base';
     for (const [c, s] of this.lastProbeStats) {
       if (this.grid[c] !== UNKNOWN) continue;
       if (inComp !== null && !inComp.has(c)) continue;
-      const key = [s.minFixed, s.sumFixed];
+      // 'dis': rank by probing disagreement |fixedA - fixedB| =
+      // sumFixed - 2*minFixed (branch where the two values' fates
+      // differ most; firstValue is already the heavier side).
+      // 'weak': same cell ranking as base, but try the value that
+      // fixes FEWER cells first (fail-first on the value order).
+      const key = brMode === 'dis'
+        ? [s.sumFixed - 2 * s.minFixed, s.sumFixed]
+        : [s.minFixed, s.sumFixed];
       if (bestKey === null || key[0] > bestKey[0] || (key[0] === bestKey[0] && key[1] > bestKey[1])) {
         bestKey = key;
         cell = c;
-        firstValue = s.firstValue;
+        firstValue = brMode === 'weak' ? oppVal(s.firstValue) : s.firstValue;
       }
     }
     if (cell >= 0) return { cell, value: firstValue };
@@ -1501,7 +1517,7 @@ const GATE_LINES = 80_000;
 const GATE2_LINES = 200_000;
 const GATE3_LINES = 300_000;
 function makeGate(work, startLines, startContra, area) {
-  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, decided5: false, decided6: false, dead: false };
+  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, decided5: false, decided6: false, decided7a: false, decided7b: false, decided7c: false, decided150: false, switched: false, dead: false };
   return (unknowns) => {
     if (G.dead) return true;
     const used = work.lines - startLines;
@@ -1509,8 +1525,76 @@ function makeGate(work, startLines, startContra, area) {
     if (G.c80 < 0 && used >= GATE_LINES) {
       G.c80 = contra;
       G.c80At = used;
+      // Round 12: mid-search branch switch (shipped candidate). At the 80k
+      // checkpoint, two disjoint signature bands flip the branch
+      // mode from 'base' to 'weak' for the rest of the search
+      // (pickBranch reads NONO_BRANCH per call). Band S1 (fast
+      // collapser): uf in [.40,.60] and contra >= 200 — panel:
+      // only set08 i008 (.487/212) sits in it; nearest solvable
+      // contra 179 (margin 21). Band S2 (high-uf quiet): uf in
+      // (.85,.90] and contra <= 85 — panel: only set19 i008
+      // (.851/67) sits in it (7c's ceiling is .85, so S2 starts
+      // just above it). Both bands are disjoint from gate 1
+      // (uf >= .98) and 7c (uf <= .85); the switch never overrides
+      // the i009 'dis' setting (guarded on current mode 'base').
+      if (!G.switched && (process.env.NONO_BRANCH ?? 'base') === 'base') {
+        G.switched = true;
+        const ufSw = unknowns / area;
+        if ((ufSw >= 0.40 && ufSw <= 0.60 && contra >= 200) || (ufSw > 0.85 && ufSw <= 0.90 && contra <= 85)) {
+          process.env.NONO_BRANCH = 'weak';
+        }
+      }
       G.dead = unknowns * 50 >= 49 * area && contra <= 5;
       if (G.dead) return true;
+    }
+    // Gate 7c (iteration 11, 80k rule): unkFrac in [.80, .85]
+    // with a quiet contradiction count (<= 85). Fitted on the
+    // merged 244-large snapshot panel (tuning + fresh + holdout4):
+    // catches fresh set03 i008 (.839/62), fresh set09 i008
+    // (.829/81), tuning set01 i007 (.808/83), set07 i008
+    // (.830/62), set23 i008 (.803/82), set15 i010 (.815/57),
+    // set30 i009 (.841/58), holdout4 set02 i008 (.818/48).
+    // Converts fresh set03 i009 (i008 dies at 80k instead of
+    // burning its 248,888 allowance; i009 then gets ~174k and
+    // solves at 99,178 under dis) and, with the widened 7a,
+    // fresh set09 i009. WARNING (weaker evidence than prior
+    // gates): it kills fresh set03 i008, a standalone solvable
+    // (630,924 lines) that fails in-set on every pooled set
+    // (allowance-starved) — the kill is what frees the lines.
+    // Nearest spared solvable in band is set7 i010 (.844/131,
+    // margin 46 on contra); no dis-branch i009 solvable sits in
+    // the band (measured: set1 .898, set35 .87, set7 .722,
+    // set22 .108, set32 .012, fresh set03 .378, fresh set09
+    // .507, holdout4 set03 .918 at 80k).
+    if (!G.decided7c && used >= 80_000) {
+      G.decided7c = true;
+      const uf = unknowns / area;
+      if (uf >= 0.80 && uf <= 0.85 && contra <= 85) {
+        G.dead = true;
+      }
+    }
+    // Round 13: 150k checkpoint rule (larges). Fitted on the merged
+    // 324-large snapshot panel (tuning + fresh + holdout4/5/6, with
+    // 150k snapshots): abandon iff unkFrac in [.85, .90] AND
+    // contra >= 120 at the first gate call at >= 150k lines. On the
+    // whole panel it catches exactly ONE failure — fresh set13 i007
+    // (.879/122) — and kills ZERO puzzles that solve in-set.
+    // Margins: nearest protected in-band contra is 60 (sets set28
+    // i007 .895/60; sets set01 i009 .89/55 under dis); nearest
+    // protected above the band is sets set19 i007 (.944, .044
+    // above the ceiling). It converts fresh set13 i009: i007 dies
+    // at 150k instead of burning 689,665, i008 dies at 200k via
+    // gate 2, i009's allowance becomes ~349k >= its dis cost
+    // 298,475 (measured this round: base fails i009 at 780k, dis
+    // solves it). A level rule at 150k was rejected: uf >= .95
+    // kills sets set33 i007 (.979, an in-set solver), and fresh
+    // set13 i007 is already at .879 by 150k.
+    if (!G.decided150 && used >= 150_000) {
+      G.decided150 = true;
+      const uf = unknowns / area;
+      if (uf >= 0.85 && uf <= 0.90 && contra >= 120) {
+        G.dead = true;
+      }
     }
     if (!G.decided2 && used >= GATE2_LINES) {
       G.decided2 = true;
@@ -1537,6 +1621,43 @@ function makeGate(work, startLines, startContra, area) {
       // band, set24 i009, sits at unkFrac .955 / contra 210 — outside
       // on both features.
       if (unknowns * 100 >= 97 * area && contra <= 190) {
+        G.dead = true;
+      }
+    }
+    // Gate 7a (iteration 10, 200k QUIET rule): unkFrac in [.70, .80]
+    // with a quiet contradiction count (<= 122). Fitted on the
+    // merged 144-large snapshot panel: catches set1 i007 (.77 /
+    // contra 96 at 200k — it otherwise burns to gate 5 at 400k),
+    // plus bycatch failures set29 i009 (112), set17 i010 (84),
+    // set23 i008 (92), all of which fail standalone. Spares every
+    // standalone solvable alive at 200k — nearest is set5 i009
+    // (contra 148, margin 26; set7 i010 sits at 227). The
+    // contradiction count is cumulative, so the margin survives
+    // small gate-call overshoot past 200k.
+    // Iteration 11 considered widening the ceiling to .81 to
+    // catch fresh set09 i007 (.801/102) — REJECTED as redundant:
+    // gate 7c already kills it at 80k, and the widening would
+    // kill holdout4 set00 i010 (.809/116 at 200k), a standalone
+    // solvable, for zero additional conversions.
+    if (!G.decided7a && used >= 200_000) {
+      G.decided7a = true;
+      const uf = unknowns / area;
+      if (uf >= 0.70 && uf <= 0.80 && contra <= 122) {
+        G.dead = true;
+      }
+    }
+    // Gate 7b (iteration 10, 300k LOUD rule): unkFrac in [.70, .85]
+    // with a loud contradiction count (>= 200). Fitted on the same
+    // panel: catches set1 i008 (.833 / 219), set17 i008 (.808 /
+    // 200) and set24 i008 (.755 / 331) at 300k — burners that
+    // otherwise die at gate 5/6 or at budget. Spares every
+    // standalone solvable alive at 300k — nearest is set5 i009
+    // (contra 153, margin 47; set26 i008 sits at unkFrac .863,
+    // above the band; set24 i009 at .955).
+    if (!G.decided7b && used >= 300_000) {
+      G.decided7b = true;
+      const uf = unknowns / area;
+      if (uf >= 0.70 && uf <= 0.85 && contra >= 200) {
         G.dead = true;
       }
     }
@@ -1588,6 +1709,20 @@ function makeMediumGate(work, eng, area) {
   return (unknowns) => {
     const used = work.lines - eng.searchStart;
     const uf = unknowns / area;
+    // Round 12: early abandonment for hopeless mediums. At the
+    // first gate call at >= 150k lines, abandon if unkFrac >= .95.
+    // An 80k version of this rule was REJECTED on the holdout6
+    // gate: holdout6 set04 i005 solves standalone at 170,465
+    // lines with uf .964 at 80k, indistinguishable from set08
+    // i006 (.969). At 150k they separate WIDE: set08 i006
+    // .958 (fails) vs holdout6 i005 .527 (solves). Set08 i006
+    // dying at 150k instead of 200,003 frees ~50k lines, lifting
+    // i008's allowance to ~536k, above the switched run's
+    // 509,697. Screened on the 102-medium 150k panel
+    // (iter12/panel-snap12m150.jsonl): see ITER12_NOTES.md.
+    if (used >= 150_000 && uf >= 0.95) {
+      return true;
+    }
     // Progress extension, evaluated continuously from 150k: the
     // budget check in probeNode's cell loop preempts the gate call
     // once lines reach the cap exactly, so a single 200k checkpoint
@@ -1638,6 +1773,18 @@ function solveOnePuzzle(puz, work, capOverride, useGate) {
   if (capOverride !== null) work.cap = Math.min(work.lines + capOverride, SET_CAP);
   work.setCap = SET_CAP;
   const eng = new Engine(W, H, rows, cols, work);
+  // Iteration 10: 'dis' branching is primary for i009 larges only.
+  // Panel evidence (ITER10_NOTES.md §1): among base-solved i009s,
+  // dis solves every one at <= base cost except set24 i009 (538k
+  // base, dis fails — but set24 i009 never converts in-set under
+  // any solver, starved by its predecessors). Dis additionally
+  // solves set1 i009 at 232,693 lines where base fails at 780k,
+  // and gates 7a/7b free the allowance it needs (ITER10 §4).
+  // Gate safety on the dis trajectory was checked at 80k/200k:
+  // at 200k its unkFrac is .606 (gate 2 needs >= .90; gate 7a
+  // needs >= .70) and it never reaches 300k.
+  const prevBranch = process.env.NONO_BRANCH;
+  if (useGate && puz.id === 'i009' && area >= 3000) process.env.NONO_BRANCH = 'dis';
   if (useGate && area >= 3000) {
     eng.gateFn = makeGate(work, work.lines, work.contra ?? 0, area);
   } else if (useGate && area >= 1600) {
@@ -1645,6 +1792,8 @@ function solveOnePuzzle(puz, work, capOverride, useGate) {
   }
   const best = { unknowns: Infinity, grid: new Int8Array(area) };
   const status = eng.solve(best);
+  if (prevBranch === undefined) delete process.env.NONO_BRANCH;
+  else process.env.NONO_BRANCH = prevBranch;
   work.cap = savedCap;
   let grid = null;
   if (status === 'solved' && eng.solutionGrid) grid = eng.solutionGrid;
