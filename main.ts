@@ -1,9 +1,5 @@
-// Nonogram solver — iteration 10 candidate (solver-v14.ts): v13 engine
-// (REWRITE-CLASS, iteration 8) + iteration-10 changes only:
-//   - Gate 7a (200k quiet) and gate 7b (300k loud) in makeGate — see
-//     ITER10_NOTES.md for the panel fitting and margins.
-//   - 'dis' branching is primary for i009 larges (solveOnePuzzle).
-// The champion architecture (v11) probes from scratch on grid
+// Nonogram solver — iteration 8 candidate (solver-v12.ts): REWRITE-CLASS
+// engine. The champion architecture (v11) probes from scratch on grid
 // copies at every DFS node and re-derives the same contradictions in
 // every sibling subtree; seven measured iterations closed every
 // frontier of that design (ITER1-ITER7 notes). This engine replaces
@@ -913,26 +909,14 @@ class Engine {
     let cell = -1;
     let firstValue = FILLED;
     let bestKey = null;
-    // Iteration 10: branch-mode switch (from iter9/solver-v13br.ts,
-    // the round-9 panel harness). Default 'base' is exactly v13's
-    // order; solveOnePuzzle sets NONO_BRANCH='dis' for i009 larges
-    // only. 'weak' is not used by the production path.
-    const brMode = process.env.NONO_BRANCH ?? 'base';
     for (const [c, s] of this.lastProbeStats) {
       if (this.grid[c] !== UNKNOWN) continue;
       if (inComp !== null && !inComp.has(c)) continue;
-      // 'dis': rank by probing disagreement |fixedA - fixedB| =
-      // sumFixed - 2*minFixed (branch where the two values' fates
-      // differ most; firstValue is already the heavier side).
-      // 'weak': same cell ranking as base, but try the value that
-      // fixes FEWER cells first (fail-first on the value order).
-      const key = brMode === 'dis'
-        ? [s.sumFixed - 2 * s.minFixed, s.sumFixed]
-        : [s.minFixed, s.sumFixed];
+      const key = [s.minFixed, s.sumFixed];
       if (bestKey === null || key[0] > bestKey[0] || (key[0] === bestKey[0] && key[1] > bestKey[1])) {
         bestKey = key;
         cell = c;
-        firstValue = brMode === 'weak' ? oppVal(s.firstValue) : s.firstValue;
+        firstValue = s.firstValue;
       }
     }
     if (cell >= 0) return { cell, value: firstValue };
@@ -1517,7 +1501,7 @@ const GATE_LINES = 80_000;
 const GATE2_LINES = 200_000;
 const GATE3_LINES = 300_000;
 function makeGate(work, startLines, startContra, area) {
-  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, decided5: false, decided6: false, decided7a: false, decided7b: false, dead: false };
+  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, decided5: false, decided6: false, dead: false };
   return (unknowns) => {
     if (G.dead) return true;
     const used = work.lines - startLines;
@@ -1553,38 +1537,6 @@ function makeGate(work, startLines, startContra, area) {
       // band, set24 i009, sits at unkFrac .955 / contra 210 — outside
       // on both features.
       if (unknowns * 100 >= 97 * area && contra <= 190) {
-        G.dead = true;
-      }
-    }
-    // Gate 7a (iteration 10, 200k QUIET rule): unkFrac in [.70, .80]
-    // with a quiet contradiction count (<= 122). Fitted on the
-    // merged 144-large snapshot panel: catches set1 i007 (.77 /
-    // contra 96 at 200k — it otherwise burns to gate 5 at 400k),
-    // plus bycatch failures set29 i009 (112), set17 i010 (84),
-    // set23 i008 (92), all of which fail standalone. Spares every
-    // standalone solvable alive at 200k — nearest is set5 i009
-    // (contra 148, margin 26; set7 i010 sits at 227). The
-    // contradiction count is cumulative, so the margin survives
-    // small gate-call overshoot past 200k.
-    if (!G.decided7a && used >= 200_000) {
-      G.decided7a = true;
-      const uf = unknowns / area;
-      if (uf >= 0.70 && uf <= 0.80 && contra <= 122) {
-        G.dead = true;
-      }
-    }
-    // Gate 7b (iteration 10, 300k LOUD rule): unkFrac in [.70, .85]
-    // with a loud contradiction count (>= 200). Fitted on the same
-    // panel: catches set1 i008 (.833 / 219), set17 i008 (.808 /
-    // 200) and set24 i008 (.755 / 331) at 300k — burners that
-    // otherwise die at gate 5/6 or at budget. Spares every
-    // standalone solvable alive at 300k — nearest is set5 i009
-    // (contra 153, margin 47; set26 i008 sits at unkFrac .863,
-    // above the band; set24 i009 at .955).
-    if (!G.decided7b && used >= 300_000) {
-      G.decided7b = true;
-      const uf = unknowns / area;
-      if (uf >= 0.70 && uf <= 0.85 && contra >= 200) {
         G.dead = true;
       }
     }
@@ -1686,18 +1638,6 @@ function solveOnePuzzle(puz, work, capOverride, useGate) {
   if (capOverride !== null) work.cap = Math.min(work.lines + capOverride, SET_CAP);
   work.setCap = SET_CAP;
   const eng = new Engine(W, H, rows, cols, work);
-  // Iteration 10: 'dis' branching is primary for i009 larges only.
-  // Panel evidence (ITER10_NOTES.md §1): among base-solved i009s,
-  // dis solves every one at <= base cost except set24 i009 (538k
-  // base, dis fails — but set24 i009 never converts in-set under
-  // any solver, starved by its predecessors). Dis additionally
-  // solves set1 i009 at 232,693 lines where base fails at 780k,
-  // and gates 7a/7b free the allowance it needs (ITER10 §4).
-  // Gate safety on the dis trajectory was checked at 80k/200k:
-  // at 200k its unkFrac is .606 (gate 2 needs >= .90; gate 7a
-  // needs >= .70) and it never reaches 300k.
-  const prevBranch = process.env.NONO_BRANCH;
-  if (useGate && puz.id === 'i009' && area >= 3000) process.env.NONO_BRANCH = 'dis';
   if (useGate && area >= 3000) {
     eng.gateFn = makeGate(work, work.lines, work.contra ?? 0, area);
   } else if (useGate && area >= 1600) {
@@ -1705,8 +1645,6 @@ function solveOnePuzzle(puz, work, capOverride, useGate) {
   }
   const best = { unknowns: Infinity, grid: new Int8Array(area) };
   const status = eng.solve(best);
-  if (prevBranch === undefined) delete process.env.NONO_BRANCH;
-  else process.env.NONO_BRANCH = prevBranch;
   work.cap = savedCap;
   let grid = null;
   if (status === 'solved' && eng.solutionGrid) grid = eng.solutionGrid;
