@@ -1501,7 +1501,7 @@ const GATE_LINES = 80_000;
 const GATE2_LINES = 200_000;
 const GATE3_LINES = 300_000;
 function makeGate(work, startLines, startContra, area) {
-  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, dead: false };
+  const G = { contra0: startContra, c80: -1, c80At: -1, decided2: false, c200: -1, c200At: -1, decided3: false, decided5: false, decided6: false, dead: false };
   return (unknowns) => {
     if (G.dead) return true;
     const used = work.lines - startLines;
@@ -1540,7 +1540,75 @@ function makeGate(work, startLines, startContra, area) {
         G.dead = true;
       }
     }
+    // Gate 5 (iteration 9, 400k level rule): the "false progress"
+    // band — unkFrac in [.60, .80] with a quiet contradiction count.
+    // Fitted on the iteration-9 focus panel: catches set7 i008
+    // (.672 / contra 191 at 400k, a 675k in-set burner that solves
+    // never) and spares every standalone solvable alive at 400k —
+    // the only one inside the unkFrac band, set5 i009 (.735), sits
+    // at contra 436, a 186 margin above the 250 ceiling.
+    if (!G.decided5 && used >= 400_000) {
+      G.decided5 = true;
+      const uf = unknowns / area;
+      if (uf >= 0.60 && uf <= 0.80 && contra <= 250) {
+        G.dead = true;
+      }
+    }
+    // Gate 6 (iteration 9, 500k level rule): same band, no contra
+    // condition — catches set24 i008 (.745 at 500k), whose 400k
+    // contra (462) mimics set5 i009's endgame cascade. Solvables
+    // alive at 500k sit at unkFrac .32-.51 (nearest .514, margin
+    // .086 below the band floor).
+    if (!G.decided6 && used >= 500_000) {
+      G.decided6 = true;
+      const uf = unknowns / area;
+      if (uf >= 0.60 && uf <= 0.80) {
+        G.dead = true;
+      }
+    }
     return G.dead;
+  };
+}
+
+// Medium-tier checkpoint (iteration 9), evaluated once at the first
+// gate call at >= 200k lines into the search. Fitted on the full
+// 102-medium standalone panel (iter9/panel-snapM):
+// - Progress extension: unkFrac <= .45 at 200k means the search is
+//   closing in — extend the cap to searchStart + 350k (the same
+//   ceiling as the >= 94%-yield extension). Only pooled beneficiary:
+//   set5 i006 (.391 at 200k, solves at 219k, currently cap-killed at
+//   200k). Nearest failed medium at 200k is .512 (margin .062).
+// - Extension discipline: a medium whose cap was already extended
+//   by the >= 94%-yield rule but that still shows unkFrac >= .60 at
+//   200k is abandoned instead of burning the full 350k. Extended
+//   failures in band: .625-.947; extended solvables sit at .456 and
+//   .564 (margin .036 under the threshold).
+function makeMediumGate(work, eng, area) {
+  const M = { extended: false };
+  return (unknowns) => {
+    const used = work.lines - eng.searchStart;
+    const uf = unknowns / area;
+    // Progress extension, evaluated continuously from 150k: the
+    // budget check in probeNode's cell loop preempts the gate call
+    // once lines reach the cap exactly, so a single 200k checkpoint
+    // would never fire for a cap-bound medium (measured: set5 i006
+    // died at its 200k cap with the first version of this gate).
+    // unkFrac <= .45 anywhere in [150k, cap) extends the cap to
+    // searchStart + 350k. Pooled failures stay >= .51 throughout
+    // the window (their 80k and 200k snaps bracket it), so a
+    // transient dip below .45 is not a failure signature.
+    if (!M.extended && used >= 150_000 && uf <= 0.45) {
+      M.extended = true;
+      const target = eng.searchStart + 350_000;
+      work.cap = Math.min(work.setCap ?? SET_CAP, Math.max(work.cap, target));
+      return false;
+    }
+    // Extension discipline at >= 200k (extended mediums have cap
+    // headroom, so no preemption issue there).
+    if (used >= 200_000 && uf >= 0.60 && work.cap >= eng.searchStart + 300_000) {
+      return true;
+    }
+    return false;
   };
 }
 
@@ -1572,6 +1640,8 @@ function solveOnePuzzle(puz, work, capOverride, useGate) {
   const eng = new Engine(W, H, rows, cols, work);
   if (useGate && area >= 3000) {
     eng.gateFn = makeGate(work, work.lines, work.contra ?? 0, area);
+  } else if (useGate && area >= 1600) {
+    eng.gateFn = makeMediumGate(work, eng, area);
   }
   const best = { unknowns: Infinity, grid: new Int8Array(area) };
   const status = eng.solve(best);
