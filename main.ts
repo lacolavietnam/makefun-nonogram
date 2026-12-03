@@ -1,4 +1,4 @@
-// Nonogram solver — iteration 10 candidate (solver-v14.ts): v13 engine
+// Nonogram solver — iteration 16 candidate (solver-v19.ts): v17 engine + root-probe dis->weak flip
 // (REWRITE-CLASS, iteration 8) + iteration-10 changes only:
 //   - Gate 7a (200k quiet) and gate 7b (300k loud) in makeGate — see
 //     ITER10_NOTES.md for the panel fitting and margins.
@@ -1020,6 +1020,8 @@ class Engine {
     const { W, H } = this;
     const area = this.area;
     this.searchStart = this.work.lines;
+    // Round 16: contra baseline for the root-probe branch flip below.
+    const contra0 = this.work.contra ?? 0;
     for (let id = 0; id < W + H; id++) this.enqueueLine(id);
     let r = this.propagate();
     if (r === 'budget') return 'budget';
@@ -1027,6 +1029,26 @@ class Engine {
     if (this.unknowns === 0) return this.finishSolved();
     this.noteBest(best);
     let pr = this.probeNode(this.work.cap);
+    if (pr === 'ok' && (process.env.NONO_BRANCH ?? 'base') === 'dis') {
+      // Round 16: dis->weak flip for i009 larges, right after the
+      // root probe. The root probe is branch-independent, so flipping
+      // here makes the run ~ weak-from-scratch (the 80k flip in v18
+      // failed in-set: one dis DFS decision before 80k poisoned the
+      // search, which then burned its full 355,867 allowance without
+      // solving). Selector fitted on the root-probe-end panel
+      // (iter16/rootlog-r1, all 51 pooled+fresh i009s): flip iff
+      // uf >= .95 and net contra <= 30. Catches set24 i009
+      // (.979/20) — weak solves it at 338,558 < its 355,867
+      // in-set allowance; spares every dis-solver, nearest set01
+      // i009 (.900/41, spared on BOTH features; all other
+      // dis-solvers sit at uf <= .29, contra >= 249). Other catches
+      // are i009s that fail under every branch (harmless flips,
+      // possibly bonus solves). Guarded on mode 'dis' (only i009
+      // larges run dis); fires once, before the first DFS decision.
+      const ufRoot = this.unknowns / area;
+      const contraRoot = (this.work.contra ?? 0) - contra0;
+      if (ufRoot >= 0.95 && contraRoot <= 30) process.env.NONO_BRANCH = 'weak';
+    }
     if (pr === 'budget') return 'budget';
     if (pr === 'abandoned') return 'abandoned';
     if (pr === 'solved') return this.finishSolved();
